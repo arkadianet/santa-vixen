@@ -155,12 +155,10 @@ fn encode_eval_box(b: &EvalBox, what: &str) -> Result<J, BridgeError> {
 
 /// A Header is `ErgoHeader.bytes`: the slice it was read from, whose Blake2b256 is its id. arkadianet keeps that
 /// slice on a header read as a data value (`EvalHeader::received_bytes`), and it is the value. A header built from
-/// fields keeps none (a context header, or any header on a checkout from before the node kept the slice); its bytes
-/// are then the node's own write of its fields: `EvalHeader::to_header`, then `ergo_ser::header::write_header`, which
-/// is what `write_value(SHeader)` wrote on those checkouts and the codec this runner reads context headers with.
-/// Either way the bytes must hash to the value's id. Where they do not, the node holds no bytes that are the value
-/// (on an older checkout, a header read with a v1 `d` that has a leading zero byte, say): an Encode gap, never a
-/// value to grade.
+/// fields keeps none (a context header); its bytes are then the node's own write of its fields:
+/// `EvalHeader::to_header`, then `ergo_ser::header::write_header`, the codec this runner reads context headers with.
+/// Either way the bytes must hash to the value's id. Where they do not, the node holds no bytes that are the value:
+/// an Encode gap, never a value to grade.
 fn encode_header(h: &EvalHeader) -> Result<J, BridgeError> {
     let bytes = match h.received_bytes() {
         Some(slice) => slice.to_vec(),
@@ -181,19 +179,6 @@ fn encode_header(h: &EvalHeader) -> Result<J, BridgeError> {
     }
     Ok(json!({"kind": "Header", "bytes_hex": hex_lower(&bytes)}))
 }
-
-/// `EvalHeader::received_bytes` on an arkadianet checkout that does not have it: no header keeps a read slice there.
-/// Where the node has the method, it is found first (Rust resolves an inherent method before a trait method of the
-/// same name), so `h.received_bytes()` builds against either checkout. Remove this trait once the pinned main has the
-/// method.
-#[allow(dead_code)]
-trait ReceivedBytesFallback {
-    fn received_bytes(&self) -> Option<&[u8]> {
-        None
-    }
-}
-
-impl ReceivedBytesFallback for EvalHeader {}
 
 pub fn encode_value(v: &Value, env: &BoxEnv<'_>) -> Result<J, BridgeError> {
     use ergo_sigma::evaluator::BoxSource;
@@ -632,10 +617,9 @@ mod tests {
             {"kind": "Header", "bytes_hex": V2}, {"kind": "Header", "bytes_hex": V1}]}));
     }
 
-    /// A header read from bytes that are not the node's write of its fields is the slice it was read from, where the
-    /// node keeps that slice; on a checkout that keeps only the slice's id it is an Encode gap (`panicked`), never
-    /// the rewritten bytes as its value. The v1 header of Global.deserializeTo_header_v1_pow_distance #4, `d` =
-    /// 2^255 - 1 with a leading zero byte (dLen 33).
+    /// A header read from bytes that are not the node's write of its fields is the slice it was read from, never the
+    /// rewritten bytes. The v1 header of Global.deserializeTo_header_v1_pow_distance #4, `d` = 2^255 - 1 with a
+    /// leading zero byte (dLen 33).
     #[test]
     fn header_read_from_a_non_canonical_slice_is_that_slice() {
         let hex = format!(
@@ -646,11 +630,9 @@ mod tests {
         let (tpe, val) = decode_constant(&j).expect("decode");
         let v = sigma_to_value(&tpe, &val).expect("sigma_to_value");
         let Value::Header(h) = &v else { panic!("not a Header: {v:?}") };
-        let r = with_env(|env| encode_value(&v, env));
-        match h.received_bytes() {
-            Some(_) => assert_eq!(r.expect("encode"), j),
-            None => assert!(matches!(r, Err(BridgeError::Encode(_))), "got {r:?}"),
-        }
+        assert_eq!(h.received_bytes().map(hex_lower), Some(hex.clone()), "the node keeps the read slice");
+        let got = with_env(|env| encode_value(&v, env)).expect("encode");
+        assert_eq!(got, j);
     }
 
     /// Bytes that do not hash to the header's id are no value of it: a header built from fields under another id
